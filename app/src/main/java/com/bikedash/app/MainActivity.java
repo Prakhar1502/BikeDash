@@ -49,6 +49,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.osmdroid.config.Configuration;
+import org.osmdroid.config.IConfigurationProvider;
 import org.osmdroid.tileprovider.tilesource.XYTileSource;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.CustomZoomButtonsController;
@@ -123,7 +124,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         // Map tile cache lives in app-private storage (no storage permission needed).
-        Configuration osm = Configuration.getInstance();
+        IConfigurationProvider osm = Configuration.getInstance();
         osm.setUserAgentValue(getPackageName());
         File base = new File(getFilesDir(), "osmdroid");
         osm.setOsmdroidBasePath(base);
