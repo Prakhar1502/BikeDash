@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:orientation="vertical"
+    android:padding="10dp">
+
+    <!-- Top bar: clock | GPS status | battery -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tvClock"
+            style="@style/TopText"
+            android:text="--:--" />
+
+        <TextView
+            android:id="@+id/tvGps"
+            style="@style/TopText"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:padding="6dp"
+            android:text="@string/gps_searching"
+            android:textColor="@color/warn"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/tvBattery"
+            style="@style/TopText"
+            android:text="" />
+    </LinearLayout>
+
+    <!-- Big speedometer -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tvSpeed"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:autoSizeMaxTextSize="190sp"
+            android:autoSizeMinTextSize="48sp"
+            android:autoSizeStepGranularity="2sp"
+            android:autoSizeTextType="uniform"
+            android:fontFamily="sans-serif-condensed"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="--"
+            android:textColor="@color/accent"
+            android:textSize="120sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/kmh"
+            android:textColor="@color/muted"
+            android:textSize="18sp" />
+    </LinearLayout>
+
+    <!-- Trip stats -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/panel_bg"
+        android:orientation="horizontal"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
+
+        <LinearLayout style="@style/StatCell">
+            <TextView style="@style/StatLabel" android:text="@string/distance" />
+            <TextView android:id="@+id/tvDistance" style="@style/StatValue" android:text="0.00" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/StatCell">
+            <TextView style="@style/StatLabel" android:text="@string/time" />
+            <TextView android:id="@+id/tvTime" style="@style/StatValue" android:text="00:00" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/StatCell">
+            <TextView style="@style/StatLabel" android:text="@string/avg" />
+            <TextView android:id="@+id/tvAvg" style="@style/StatValue" android:text="0" />
+        </LinearLayout>
+
+        <LinearLayout style="@style/StatCell">
+            <TextView style="@style/StatLabel" android:text="@string/max" />
+            <TextView android:id="@+id/tvMax" style="@style/StatValue" android:text="0" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Trip controls -->
+    <LinearLayout style="@style/ButtonRow" android:layout_height="54dp">
+        <Button android:id="@+id/btnPause" style="@style/DashButton" android:text="@string/pause" />
+        <Button android:id="@+id/btnReset" style="@style/DashButton" android:text="@string/reset" />
+        <Button android:id="@+id/btnEnd" style="@style/DashButton" android:text="@string/end" />
+    </LinearLayout>
+
+    <!-- Navigation -->
+    <LinearLayout style="@style/ButtonRow">
+        <Button android:id="@+id/btnMaps" style="@style/DashButton" android:text="@string/maps" />
+        <Button android:id="@+id/btnHome" style="@style/DashButton" android:text="@string/go_home" />
+    </LinearLayout>
+
+    <!-- Music + calls -->
+    <LinearLayout style="@style/ButtonRow">
+        <Button android:id="@+id/btnMusic" style="@style/DashButton" android:text="@string/music" />
+        <Button android:id="@+id/btnDialer" style="@style/DashButton" android:text="@string/dialer" />
+    </LinearLayout>
+
+    <LinearLayout style="@style/ButtonRow">
+        <Button android:id="@+id/btnFav" style="@style/DashButton" android:text="@string/fav_unset" />
+        <Button android:id="@+id/btnContacts" style="@style/DashButton" android:text="@string/contacts" />
+    </LinearLayout>
+
+    <!-- Media controls -->
+    <LinearLayout style="@style/ButtonRow" android:layout_height="60dp">
+        <Button android:id="@+id/btnPrev" style="@style/DashButton" android:text="⏮" android:textSize="26sp" />
+        <Button android:id="@+id/btnPlay" style="@style/DashButton" android:text="⏯" android:textSize="26sp" />
+        <Button android:id="@+id/btnNext" style="@style/DashButton" android:text="⏭" android:textSize="26sp" />
+    </LinearLayout>
+</LinearLayout>
