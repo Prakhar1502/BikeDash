@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="bg">#000000</color>
-    <color name="panel">#101317</color>
-    <color name="panel_stroke">#232932</color>
-    <color name="btn">#1A1E24</color>
-    <color name="btn_pressed">#2E3540</color>
+    <color name="panel">#16181C</color>
+    <color name="panel_stroke">#262A31</color>
     <color name="accent">#00E676</color>
     <color name="text">#FFFFFF</color>
-    <color name="muted">#8A9099</color>
+    <color name="muted">#8E939B</color>
     <color name="warn">#FFB300</color>
+    <color name="go">#1E88E5</color>
+    <color name="voice">#E53935</color>
+    <color name="call">#34C759</color>
+    <color name="music">#FA2D48</color>
+    <color name="maps">#2E7D32</color>
+    <color name="apps">#3A3F47</color>
 </resources>
