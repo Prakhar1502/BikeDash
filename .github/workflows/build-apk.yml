@@ -35,7 +35,7 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > release.jks
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::KEYSTORE_BASE64 secret is missing - building with a throwaway debug key. This APK will NOT install over an earlier one, so no release is published."
+            echo "::warning::KEYSTORE_BASE64 secret is missing - building with a throwaway debug key. Uninstall the old app before installing this APK."
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -59,8 +59,8 @@ jobs:
       # main  -> release "latest"   (stable)
       # other -> release "beta"     (to try a branch on the phone)
       - name: Publish release
-        if: steps.key.outputs.signed == 'true'
         env:
+          SIGNED: ${{ steps.key.outputs.signed }}
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF" = "refs/heads/main" ]; then
@@ -68,8 +68,13 @@ jobs:
           else
             TAG=beta; TITLE="Bike Dash beta (${GITHUB_REF_NAME})"; PRE="--prerelease"
           fi
+          if [ "$SIGNED" = "true" ]; then
+            HOW="Download BikeDash.apk on your phone and tap it - it installs over the previous version."
+          else
+            HOW="Uninstall the old Bike Dash first, then download BikeDash.apk on your phone and tap it to install."
+          fi
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" BikeDash.apk $PRE \
             --title "$TITLE" \
-            --notes "Version 3.0.${GITHUB_RUN_NUMBER}, built from ${GITHUB_SHA::7}. Download BikeDash.apk on your phone and tap it - it installs over the previous version." \
+            --notes "Version 3.0.${GITHUB_RUN_NUMBER}, built from ${GITHUB_SHA::7}. $HOW" \
             --target "$GITHUB_SHA"
