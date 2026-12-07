@@ -3,20 +3,18 @@ package com.bikedash.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.location.LocationManager;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -30,90 +28,81 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.ContactsContract;
 import android.provider.Settings;
-import android.speech.RecognizerIntent;
 import android.text.InputType;
-import android.view.Gravity;
+import android.util.Base64;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.widget.BaseAdapter;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.EditText;
-import android.widget.GridView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
 import android.widget.Toast;
 
-import org.osmdroid.config.Configuration;
-import org.osmdroid.config.IConfigurationProvider;
-import org.osmdroid.tileprovider.tilesource.XYTileSource;
-import org.osmdroid.util.GeoPoint;
-import org.osmdroid.views.CustomZoomButtonsController;
-import org.osmdroid.views.MapView;
-import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider;
-import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay;
+import org.json.JSONException;
+import org.json.JSONObject;
 
-import java.io.File;
-import java.text.SimpleDateFormat;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
+/**
+ * Hosts the cockpit screen (assets/index.html) in a full-screen WebView and
+ * feeds it live data: GPS trip (TripService), lean angle (LeanSensor), music
+ * (MediaHub) and Google Maps turn-by-turn (NavState). Buttons on the page call
+ * back into this activity through the "Android" JavaScript bridge.
+ */
 public class MainActivity extends Activity {
+
+    static final String PREFS = "bikedash";
+    static final String KEY_AUTOSTART = "autostart";
+    private static final String KEY_HOME = "home_address";
+    private static final String KEY_FAV_NAME = "fav_name";
+    private static final String KEY_FAV_NUMBER = "fav_number";
+    private static final String KEY_MUSIC_PKG = "music_pkg";
+    private static final String KEY_LEAN_FLIP = "lean_flip";
 
     private static final int REQ_PERMS = 1;
     private static final int REQ_CALL = 2;
     private static final int REQ_PICK_CONTACT = 3;
 
-    private static final String PREFS = "bikedash";
-    private static final String KEY_HOME = "home_address";
-    private static final String KEY_FAV_NAME = "fav_name";
-    private static final String KEY_FAV_NUMBER = "fav_number";
-    private static final String KEY_MUSIC_PKG = "music_pkg";
-
-    private static final String MAPS_PKG = "com.google.android.apps.maps";
+    private static final String MAPS_PKG = MediaListener.MAPS_PKG;
     private static final String[] MUSIC_APPS = {
             "com.google.android.apps.youtube.music",
             "com.spotify.music",
-            "com.jio.media.jiobeats",   // JioSaavn
-            "com.bsbportal.music",      // Wynk
+            "com.jio.media.jiobeats",
+            "com.bsbportal.music",
             "com.gaana",
-            "com.amazon.mp3"
+            "com.amazon.mp3",
+            "com.sec.android.app.music"
     };
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
     private SharedPreferences prefs;
+    private WebView web;
     private MediaHub media;
-    private MapView map;
-    private MyLocationNewOverlay myLocation;
-
-    private TextView tvClock, tvBattery, tvGps, tvSpeed, tvTrip, tvTitle, tvArtist, tvSource, tvCallLabel;
-    private ImageView dockMaps, dockMusic, dockPhone, dockApps, ivArt, btnPlay;
-    private ProgressBar pbMedia;
-
+    private LeanSensor lean;
+    private boolean pageReady;
     private String pendingCallNumber;
+    private String artKey = "";
+    private int navIconVersion = -1;
     private int tick;
-    private Boolean lastPlaying;
+    private int battery = -1;
+    private boolean charging;
 
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
-            refresh();
-            handler.postDelayed(this, 500);
+            push();
+            handler.postDelayed(this, 250);
         }
     };
-
-    interface AppPicked {
-        void onPicked(ResolveInfo app);
-    }
 
     // =====================================================================
     // Lifecycle
@@ -122,52 +111,41 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        // Map tile cache lives in app-private storage (no storage permission needed).
-        IConfigurationProvider osm = Configuration.getInstance();
-        osm.setUserAgentValue(getPackageName());
-        File base = new File(getFilesDir(), "osmdroid");
-        osm.setOsmdroidBasePath(base);
-        osm.setOsmdroidTileCache(new File(base, "tiles"));
-
-        setContentView(R.layout.activity_main);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        media = new MediaHub(this, this::renderMedia);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true);
+        } else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
+        }
 
-        tvClock = findViewById(R.id.tvClock);
-        tvBattery = findViewById(R.id.tvBattery);
-        tvGps = findViewById(R.id.tvGps);
-        tvSpeed = findViewById(R.id.tvSpeed);
-        tvTrip = findViewById(R.id.tvTrip);
-        tvTitle = findViewById(R.id.tvTitle);
-        tvArtist = findViewById(R.id.tvArtist);
-        tvSource = findViewById(R.id.tvSource);
-        tvCallLabel = findViewById(R.id.tvCallLabel);
-        dockMaps = findViewById(R.id.dockMaps);
-        dockMusic = findViewById(R.id.dockMusic);
-        dockPhone = findViewById(R.id.dockPhone);
-        dockApps = findViewById(R.id.dockApps);
-        ivArt = findViewById(R.id.ivArt);
-        btnPlay = findViewById(R.id.btnPlay);
-        pbMedia = findViewById(R.id.pbMedia);
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF0D100C);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setTextZoom(100);
+        web.addJavascriptInterface(new Bridge(), "Android");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageReady = true;
+                artKey = "";
+                navIconVersion = -1;
+            }
 
-        ivArt.setClipToOutline(true);
-        styleActionIcon(R.id.icGo, R.color.go);
-        styleActionIcon(R.id.icVoice, R.color.voice);
-        styleActionIcon(R.id.icCall, R.color.call);
-
-        setupMap();
-        wireDock();
-        wireActions();
-        wireMedia();
-
-        tvTrip.setOnClickListener(v -> showTripDialog());
-        findViewById(R.id.speedCard).setOnClickListener(v -> showTripDialog());
-        tvGps.setOnClickListener(v -> {
-            if (!hasLocationPermission()) requestNeededPermissions();
-            else if (!gpsEnabled()) safeStart(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                safeStart(new Intent(Intent.ACTION_VIEW, req.getUrl()));
+                return true;
+            }
         });
+        setContentView(web);
+        web.loadUrl("file:///android_asset/index.html");
+
+        media = new MediaHub(this, () -> { });
+        lean = new LeanSensor(this, prefs.getBoolean(KEY_LEAN_FLIP, false));
 
         requestNeededPermissions();
     }
@@ -176,25 +154,19 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         goImmersive();
-        map.onResume();
-        if (hasLocationPermission()) {
-            myLocation.enableMyLocation();
-            startTripService();
-        }
-        refreshDockIcons();
-        updateFavLabel();
         media.start();
-        renderMedia();
+        lean.start();
+        if (hasLocationPermission()) startTripService();
+        handler.removeCallbacks(ticker);
         handler.post(ticker);
     }
 
     @Override
     protected void onPause() {
-        super.onPause();
         handler.removeCallbacks(ticker);
+        lean.stop();
         media.stop();
-        myLocation.disableMyLocation();
-        map.onPause();
+        super.onPause();
     }
 
     @Override
@@ -203,372 +175,221 @@ public class MainActivity extends Activity {
         if (hasFocus) goImmersive();
     }
 
+    @Override
+    public void onBackPressed() {
+        // Back on a dashboard is almost always an accidental glove tap: go home instead of closing.
+        moveTaskToBack(true);
+    }
+
     @SuppressWarnings("deprecation")
     private void goImmersive() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController c = getWindow().getInsetsController();
-            if (c != null) {
-                c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            }
-        } else {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
-        }
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
     // =====================================================================
-    // Map
+    // Live data -> page
     // =====================================================================
 
-    private void setupMap() {
-        map = findViewById(R.id.map);
-        findViewById(R.id.mapFrame).setClipToOutline(true);
+    private void push() {
+        if (!pageReady) return;
+        long now = SystemClock.elapsedRealtime();
+        TripState.Snapshot t = TripState.INSTANCE.snapshot(now);
+        boolean fresh = t.lastFixAt > 0 && now - t.lastFixAt < 5000;
+        float spd = fresh ? t.speedMps : 0f;
 
-        XYTileSource dark = new XYTileSource("CartoDark", 1, 19, 256, ".png", new String[]{
-                "https://a.basemaps.cartocdn.com/dark_all/",
-                "https://b.basemaps.cartocdn.com/dark_all/",
-                "https://c.basemaps.cartocdn.com/dark_all/",
-                "https://d.basemaps.cartocdn.com/dark_all/"
-        }, "© OpenStreetMap contributors © CARTO");
-        map.setTileSource(dark);
-        map.setTilesScaledToDpi(true);
-        map.setMultiTouchControls(true);
-        map.getZoomController().setVisibility(CustomZoomButtonsController.Visibility.NEVER);
-        map.setMinZoomLevel(3.0);
-        map.setMaxZoomLevel(19.0);
-        map.getController().setZoom(5.0);
-        map.getController().setCenter(new GeoPoint(22.5, 79.0)); // India until GPS fixes
+        if (tick++ % 8 == 0) readBattery();
 
-        myLocation = new MyLocationNewOverlay(new GpsMyLocationProvider(this), map);
-        Bitmap dot = locationBitmap(false);
-        Bitmap arrow = locationBitmap(true);
-        myLocation.setDirectionArrow(dot, arrow);
-        myLocation.setPersonHotspot(dot.getWidth() / 2f, dot.getHeight() / 2f);
-        myLocation.setDrawAccuracyEnabled(false);
-        myLocation.enableFollowLocation();
-        myLocation.runOnFirstFix(() -> runOnUiThread(() -> {
-            GeoPoint p = myLocation.getMyLocation();
-            if (p != null) {
-                map.getController().setZoom(17.0);
-                map.getController().animateTo(p);
-            }
-        }));
-        map.getOverlays().add(myLocation);
-
-        findViewById(R.id.btnRecenter).setOnClickListener(v -> {
-            myLocation.enableFollowLocation();
-            GeoPoint p = myLocation.getMyLocation();
-            if (map.getZoomLevelDouble() < 14) map.getController().setZoom(17.0);
-            if (p != null) map.getController().animateTo(p);
-        });
-    }
-
-    /** Blue location puck; with an arrow when moving (shows heading). */
-    private Bitmap locationBitmap(boolean withArrow) {
-        int s = dp(40);
-        Bitmap b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        float cx = s / 2f;
-        float r = s / 2f - dp(3);
-        p.setColor(0x401E88E5);
-        c.drawCircle(cx, cx, s / 2f, p);
-        p.setColor(getColor(R.color.go));
-        c.drawCircle(cx, cx, r, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(dp(3));
-        p.setColor(Color.WHITE);
-        c.drawCircle(cx, cx, r, p);
-        if (withArrow) {
-            p.setStyle(Paint.Style.FILL);
-            float a = r * 0.62f;
-            Path path = new Path();
-            path.moveTo(cx, cx - a);
-            path.lineTo(cx + a * 0.75f, cx + a);
-            path.lineTo(cx, cx + a * 0.45f);
-            path.lineTo(cx - a * 0.75f, cx + a);
-            path.close();
-            c.drawPath(path, p);
-        }
-        return b;
-    }
-
-    // =====================================================================
-    // Dock
-    // =====================================================================
-
-    private void wireDock() {
-        dockMaps.setOnClickListener(v -> openMaps());
-        dockMusic.setOnClickListener(v -> openMusic());
-        dockMusic.setOnLongClickListener(v -> {
-            chooseMusicApp();
-            return true;
-        });
-        dockPhone.setOnClickListener(v -> safeStart(new Intent(Intent.ACTION_DIAL)));
-        dockPhone.setOnLongClickListener(v -> {
-            safeStart(new Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI));
-            return true;
-        });
-        dockApps.setOnClickListener(v -> showAppGrid(null, app -> safeStart(launchIntent(app))));
-    }
-
-    private void refreshDockIcons() {
-        PackageManager pm = getPackageManager();
-        setDockIcon(dockMaps, appIcon(MAPS_PKG), R.drawable.ic_map, R.color.maps);
-        String musicPkg = musicPackage();
-        setDockIcon(dockMusic, musicPkg != null ? appIcon(musicPkg) : null, R.drawable.ic_music, R.color.music);
-        Drawable dialer = null;
-        ResolveInfo ri = pm.resolveActivity(new Intent(Intent.ACTION_DIAL), 0);
-        if (ri != null && ri.activityInfo != null && !"android".equals(ri.activityInfo.packageName)) {
-            dialer = ri.loadIcon(pm);
-        }
-        setDockIcon(dockPhone, dialer, R.drawable.ic_call, R.color.call);
-        setDockIcon(dockApps, null, R.drawable.ic_apps, R.color.apps);
-    }
-
-    private void setDockIcon(ImageView v, Drawable appIcon, int fallbackRes, int colorRes) {
-        if (appIcon != null) {
-            v.setImageDrawable(appIcon);
-            v.setBackground(null);
-            v.setPadding(dp(2), dp(2), dp(2), dp(2));
-        } else {
-            v.setImageResource(fallbackRes);
-            v.setBackground(roundRect(getColor(colorRes), dp(14)));
-            v.setPadding(dp(13), dp(13), dp(13), dp(13));
-        }
-    }
-
-    private Drawable appIcon(String pkg) {
+        JSONObject o = new JSONObject();
         try {
-            return getPackageManager().getApplicationIcon(pkg);
-        } catch (PackageManager.NameNotFoundException e) {
-            return null;
-        }
-    }
+            o.put("gpsOk", fresh && t.accuracyM >= 0 && t.accuracyM < 50);
+            o.put("acc", t.accuracyM);
+            o.put("spd", spd * 3.6);
+            o.put("km", t.distanceM / 1000.0);
+            o.put("ms", t.tripMs);
+            o.put("max", t.maxSpeedMps * 3.6);
+            o.put("paused", t.paused);
+            o.put("lean", lean.available() ? lean.leanDeg(spd) : 0);
+            o.put("batt", battery);
+            o.put("chg", charging);
 
-    // =====================================================================
-    // Quick actions: Go / Voice / Favourite call
-    // =====================================================================
+            JSONObject p = new JSONObject();
+            p.put("loc", hasLocationPermission());
+            p.put("gpsOn", gpsEnabled());
+            p.put("notif", media.hasAccess());
+            p.put("overlay", Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this));
+            o.put("perm", p);
 
-    private void wireActions() {
-        View go = findViewById(R.id.actGo);
-        go.setOnClickListener(v -> {
-            String addr = prefs.getString(KEY_HOME, "");
-            if (addr.isEmpty()) promptHome();
-            else navigateTo(addr);
-        });
-        go.setOnLongClickListener(v -> {
-            promptHome();
-            return true;
-        });
-
-        findViewById(R.id.actVoice).setOnClickListener(v -> openVoice());
-
-        View call = findViewById(R.id.actCall);
-        call.setOnClickListener(v -> {
-            String number = prefs.getString(KEY_FAV_NUMBER, "");
-            if (number.isEmpty()) promptFavourite();
-            else callNumber(number);
-        });
-        call.setOnLongClickListener(v -> {
-            promptFavourite();
-            return true;
-        });
-    }
-
-    private void styleActionIcon(int id, int colorRes) {
-        ImageView iv = findViewById(id);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(getColor(colorRes));
-        iv.setBackground(circle);
-    }
-
-    private void openVoice() {
-        if (!safeStart(new Intent(Intent.ACTION_VOICE_COMMAND), false)) {
-            safeStart(new Intent(RecognizerIntent.ACTION_WEB_SEARCH));
-        }
-    }
-
-    // =====================================================================
-    // Now playing
-    // =====================================================================
-
-    private void wireMedia() {
-        findViewById(R.id.btnPrev).setOnClickListener(v -> {
+            JSONObject m = new JSONObject();
             MediaController c = media.controller();
-            if (c != null) c.getTransportControls().skipToPrevious();
-            else sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
-        });
-        btnPlay.setOnClickListener(v -> {
-            MediaController c = media.controller();
-            if (c == null) sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
-            else if (media.isPlaying()) c.getTransportControls().pause();
-            else c.getTransportControls().play();
-        });
-        findViewById(R.id.btnNext).setOnClickListener(v -> {
-            MediaController c = media.controller();
-            if (c != null) c.getTransportControls().skipToNext();
-            else sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
-        });
-        findViewById(R.id.mediaCard).setOnClickListener(v -> {
-            if (!media.hasAccess()) {
-                safeStart(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
-                return;
+            Bitmap art = null;
+            String key = "";
+            if (c != null) {
+                MediaMetadata md = c.getMetadata();
+                if (md != null) {
+                    String title = md.getString(MediaMetadata.METADATA_KEY_TITLE);
+                    String artist = firstNonEmpty(md.getString(MediaMetadata.METADATA_KEY_ARTIST),
+                            md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST));
+                    m.put("title", title == null ? "" : title);
+                    m.put("artist", artist == null ? "" : artist);
+                    key = title + "|" + artist;
+                    art = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+                    if (art == null) art = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
+                    if (art == null) art = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
+                }
+                m.put("playing", media.isPlaying());
+                m.put("prog", media.progress());
+                m.put("app", appLabel(c.getPackageName()));
             }
-            MediaController c = media.controller();
-            Intent i = c != null ? getPackageManager().getLaunchIntentForPackage(c.getPackageName()) : null;
-            if (i != null) safeStart(i);
-            else openMusic();
-        });
+            o.put("media", m);
+            if (!key.equals(artKey)) {
+                artKey = key;
+                js("bdArt", art != null ? dataUrl(art, Bitmap.CompressFormat.JPEG, 160) : "");
+            }
+
+            JSONObject n = new JSONObject();
+            NavState nav = NavState.INSTANCE;
+            n.put("active", nav.active());
+            n.put("title", nav.title());
+            n.put("text", nav.text());
+            n.put("sub", nav.sub());
+            o.put("nav", n);
+            int iv = nav.iconVersion();
+            if (iv != navIconVersion) {
+                navIconVersion = iv;
+                Bitmap ic = nav.icon();
+                js("bdNavIcon", ic != null ? dataUrl(ic, Bitmap.CompressFormat.PNG, 128) : "");
+            }
+        } catch (JSONException ignored) {
+        }
+        web.evaluateJavascript("window.bdUpdate&&bdUpdate(" + o + ")", null);
     }
 
-    private void renderMedia() {
-        if (!media.hasAccess()) {
-            tvTitle.setText(R.string.media_access_title);
-            tvArtist.setText(R.string.media_access_sub);
-            tvSource.setText("");
-            setDefaultArt(null);
-            return;
+    private void js(String fn, String arg) {
+        web.evaluateJavascript("window." + fn + "&&" + fn + "(" + JSONObject.quote(arg) + ")", null);
+    }
+
+    private static String dataUrl(Bitmap b, Bitmap.CompressFormat fmt, int maxSide) {
+        try {
+            int w = b.getWidth(), h = b.getHeight();
+            float k = Math.min(1f, (float) maxSide / Math.max(w, h));
+            Bitmap s = k < 1f ? Bitmap.createScaledBitmap(b, Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)), true) : b;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            s.compress(fmt, 85, out);
+            String mime = fmt == Bitmap.CompressFormat.PNG ? "image/png" : "image/jpeg";
+            return "data:" + mime + ";base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (RuntimeException e) {
+            return "";
         }
+    }
+
+    private void readBattery() {
+        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (b == null) return;
+        int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        battery = level >= 0 && scale > 0 ? Math.round(level * 100f / scale) : -1;
+        charging = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+    }
+
+    // =====================================================================
+    // Page -> native
+    // =====================================================================
+
+    private class Bridge {
+        @JavascriptInterface public void openMaps() { ui(MainActivity.this::openMaps); }
+        @JavascriptInterface public void goHome() { ui(MainActivity.this::goHome); }
+        @JavascriptInterface public void setHome() { ui(MainActivity.this::promptHome); }
+        @JavascriptInterface public void openMusic() { ui(MainActivity.this::openMusic); }
+        @JavascriptInterface public void pickMusicApp() { ui(MainActivity.this::chooseMusicApp); }
+        @JavascriptInterface public void media(String cmd) { ui(() -> mediaCommand(cmd)); }
+        @JavascriptInterface public void callFav() { ui(MainActivity.this::callFavourite); }
+        @JavascriptInterface public void setFav() { ui(MainActivity.this::promptFavourite); }
+        @JavascriptInterface public String favName() {
+            String n = prefs.getString(KEY_FAV_NAME, "");
+            return n.isEmpty() ? prefs.getString(KEY_FAV_NUMBER, "") : n;
+        }
+        @JavascriptInterface public void grantNotif() {
+            ui(() -> safeStart(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")));
+        }
+        @JavascriptInterface public void grantOverlay() {
+            ui(() -> {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    safeStart(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:" + getPackageName())));
+                }
+            });
+        }
+        @JavascriptInterface public void grantLocation() {
+            ui(() -> {
+                if (!hasLocationPermission()) requestNeededPermissions();
+                else if (!gpsEnabled()) safeStart(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+                else safeStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName())));
+            });
+        }
+        @JavascriptInterface public void flipLean() {
+            boolean f = !prefs.getBoolean(KEY_LEAN_FLIP, false);
+            prefs.edit().putBoolean(KEY_LEAN_FLIP, f).apply();
+            lean.setFlip(f);
+        }
+        @JavascriptInterface public void tripPause() {
+            long now = SystemClock.elapsedRealtime();
+            TripState.INSTANCE.setPaused(!TripState.INSTANCE.isPaused(), now);
+        }
+        @JavascriptInterface public void tripReset() { TripState.INSTANCE.reset(); }
+        @JavascriptInterface public boolean getAutoStart() { return prefs.getBoolean(KEY_AUTOSTART, false); }
+        @JavascriptInterface public void setAutoStart(boolean on) {
+            prefs.edit().putBoolean(KEY_AUTOSTART, on).apply();
+            if (on) ui(() -> {
+                if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(MainActivity.this)) {
+                    Toast.makeText(MainActivity.this, "Also allow \"Display over other apps\"", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+        @JavascriptInterface public String version() {
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                return pi.versionName;
+            } catch (PackageManager.NameNotFoundException e) {
+                return "";
+            }
+        }
+    }
+
+    private void ui(Runnable r) {
+        runOnUiThread(r);
+    }
+
+    private void mediaCommand(String cmd) {
         MediaController c = media.controller();
-        if (c == null) {
-            tvTitle.setText(R.string.nothing_playing);
-            tvArtist.setText(R.string.tap_open_music);
-            tvSource.setText("");
-            setDefaultArt(null);
-            return;
-        }
-        MediaMetadata md = c.getMetadata();
-        String title = null, artist = null;
-        Bitmap art = null;
-        if (md != null) {
-            title = firstNonEmpty(md.getString(MediaMetadata.METADATA_KEY_TITLE),
-                    md.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
-            artist = firstNonEmpty(md.getString(MediaMetadata.METADATA_KEY_ARTIST),
-                    md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE),
-                    md.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST));
-            art = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
-            if (art == null) art = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
-            if (art == null) art = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
-        }
-        tvTitle.setText(title != null ? title : getString(R.string.nothing_playing));
-        tvArtist.setText(artist != null ? artist : "");
-        tvSource.setText(appLabel(c.getPackageName()));
-        if (art != null) {
-            ivArt.setImageBitmap(art);
-            ivArt.setPadding(0, 0, 0, 0);
-        } else {
-            setDefaultArt(appIcon(c.getPackageName()));
-        }
-    }
-
-    private void setDefaultArt(Drawable icon) {
-        if (icon != null) {
-            ivArt.setImageDrawable(icon);
-            ivArt.setPadding(dp(10), dp(10), dp(10), dp(10));
-        } else {
-            ivArt.setImageResource(R.drawable.ic_music);
-            ivArt.setPadding(dp(18), dp(18), dp(18), dp(18));
-        }
-    }
-
-    private void updateMediaProgress() {
-        int p = media.progress();
-        pbMedia.setProgress(Math.max(p, 0));
-        boolean playing = media.isPlaying();
-        if (lastPlaying == null || lastPlaying != playing) {
-            btnPlay.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
-            lastPlaying = playing;
-        }
-    }
-
-    private void sendMediaKey(int keyCode) {
-        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null) return;
-        long t = SystemClock.uptimeMillis();
-        am.dispatchMediaKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, keyCode, 0));
-        am.dispatchMediaKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, keyCode, 0));
-    }
-
-    // =====================================================================
-    // Live refresh (every 0.5 s)
-    // =====================================================================
-
-    private void refresh() {
-        long now = SystemClock.elapsedRealtime();
-        TripState.Snapshot s = TripState.INSTANCE.snapshot(now);
-        boolean fresh = s.lastFixAt > 0 && (now - s.lastFixAt) < 5000;
-
-        tvSpeed.setText(fresh ? String.valueOf(Math.round(s.speedMps * 3.6f)) : "--");
-        tvTrip.setText(String.format(Locale.US, "%.2f km  •  %s%s",
-                s.distanceM / 1000.0, formatDuration(s.tripMs), s.paused ? "  •  ❚❚" : ""));
-
-        int gpsColor;
-        if (!hasLocationPermission() || !gpsEnabled()) gpsColor = R.color.voice;
-        else if (!fresh) gpsColor = R.color.warn;
-        else gpsColor = R.color.accent;
-        tvGps.setTextColor(getColor(gpsColor));
-
-        tvClock.setText(clockFormat.format(new Date()));
-        if (tick++ % 10 == 0) {
-            BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
-            if (bm != null) {
-                int pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-                tvBattery.setText(pct > 0 ? pct + "%" : "");
+        if (c != null) {
+            MediaController.TransportControls tc = c.getTransportControls();
+            switch (cmd) {
+                case "next": tc.skipToNext(); return;
+                case "prev": tc.skipToPrevious(); return;
+                default:
+                    if (media.isPlaying()) tc.pause(); else tc.play();
+                    return;
             }
         }
-        updateMediaProgress();
-    }
-
-    static String formatDuration(long ms) {
-        long totalSec = ms / 1000;
-        long h = totalSec / 3600;
-        long m = (totalSec % 3600) / 60;
-        long sec = totalSec % 60;
-        return h > 0
-                ? String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
-                : String.format(Locale.US, "%02d:%02d", m, sec);
-    }
-
-    private void showTripDialog() {
-        long now = SystemClock.elapsedRealtime();
-        TripState.Snapshot s = TripState.INSTANCE.snapshot(now);
-        double avgKmh = s.movingMs > 0 ? (s.distanceM / (s.movingMs / 1000.0)) * 3.6 : 0;
-        String msg = getString(R.string.trip_stats, s.distanceM / 1000.0, formatDuration(s.tripMs),
-                avgKmh, s.maxSpeedMps * 3.6f);
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.trip_title)
-                .setMessage(msg)
-                .setPositiveButton(s.paused ? R.string.resume : R.string.pause, (d, w) ->
-                        TripState.INSTANCE.setPaused(!s.paused, SystemClock.elapsedRealtime()))
-                .setNeutralButton(R.string.reset, (d, w) -> new AlertDialog.Builder(this)
-                        .setTitle(R.string.reset_title)
-                        .setMessage(R.string.reset_msg)
-                        .setPositiveButton(R.string.reset, (d2, w2) -> TripState.INSTANCE.reset())
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show())
-                .setNegativeButton(R.string.end, (d, w) -> new AlertDialog.Builder(this)
-                        .setTitle(R.string.end_title)
-                        .setMessage(R.string.end_msg)
-                        .setPositiveButton(R.string.end, (d2, w2) -> {
-                            startService(new Intent(this, TripService.class).setAction(TripService.ACTION_STOP));
-                            TripState.INSTANCE.reset();
-                            finish();
-                        })
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show())
-                .show();
+        int key = "next".equals(cmd) ? KeyEvent.KEYCODE_MEDIA_NEXT
+                : "prev".equals(cmd) ? KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                : KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am != null) {
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
+        }
     }
 
     // =====================================================================
-    // Permissions & GPS service
+    // Permissions & trip service
     // =====================================================================
 
     private boolean hasLocationPermission() {
@@ -577,7 +398,7 @@ public class MainActivity extends Activity {
 
     private boolean gpsEnabled() {
         LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
-        return lm == null || lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        return lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
     }
 
     private void requestNeededPermissions() {
@@ -597,10 +418,7 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
         if (requestCode == REQ_PERMS) {
-            if (hasLocationPermission()) {
-                myLocation.enableMyLocation();
-                startTripService();
-            }
+            if (hasLocationPermission()) startTripService();
         } else if (requestCode == REQ_CALL && pendingCallNumber != null) {
             String number = pendingCallNumber;
             pendingCallNumber = null;
@@ -626,6 +444,12 @@ public class MainActivity extends Activity {
         Intent i = getPackageManager().getLaunchIntentForPackage(MAPS_PKG);
         if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="));
         safeStart(i);
+    }
+
+    private void goHome() {
+        String home = prefs.getString(KEY_HOME, "");
+        if (home.isEmpty()) promptHome();
+        else navigateTo(home);
     }
 
     private void navigateTo(String address) {
@@ -661,6 +485,8 @@ public class MainActivity extends Activity {
         PackageManager pm = getPackageManager();
         String saved = prefs.getString(KEY_MUSIC_PKG, "");
         if (!saved.isEmpty() && pm.getLaunchIntentForPackage(saved) != null) return saved;
+        MediaController c = media.controller();
+        if (c != null && pm.getLaunchIntentForPackage(c.getPackageName()) != null) return c.getPackageName();
         for (String pkg : MUSIC_APPS) {
             if (pm.getLaunchIntentForPackage(pkg) != null) return pkg;
         }
@@ -675,103 +501,23 @@ public class MainActivity extends Activity {
     }
 
     private void chooseMusicApp() {
-        showAppGrid(getString(R.string.choose_music), app -> {
-            prefs.edit().putString(KEY_MUSIC_PKG, app.activityInfo.packageName).apply();
-            refreshDockIcons();
-            openMusic();
-        });
-    }
-
-    // =====================================================================
-    // App grid (full-screen launcher)
-    // =====================================================================
-
-    private void showAppGrid(String title, AppPicked onPicked) {
         final PackageManager pm = getPackageManager();
         Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         final List<ResolveInfo> apps = new ArrayList<>();
         for (ResolveInfo ri : pm.queryIntentActivities(launcher, 0)) {
             if (!ri.activityInfo.packageName.equals(getPackageName())) apps.add(ri);
         }
-        final List<String> labels = new ArrayList<>();
         Collections.sort(apps, (a, b) -> a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString()));
-        for (ResolveInfo ri : apps) labels.add(ri.loadLabel(pm).toString());
-
-        final Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.BLACK);
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
-        if (title != null) {
-            TextView header = new TextView(this);
-            header.setText(title);
-            header.setTextColor(Color.WHITE);
-            header.setTextSize(20);
-            header.setPadding(dp(4), 0, 0, dp(12));
-            root.addView(header);
-        }
-
-        GridView grid = new GridView(this);
-        grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setColumnWidth(dp(96));
-        grid.setVerticalSpacing(dp(14));
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setAdapter(new BaseAdapter() {
-            @Override
-            public int getCount() {
-                return apps.size();
-            }
-
-            @Override
-            public Object getItem(int position) {
-                return apps.get(position);
-            }
-
-            @Override
-            public long getItemId(int position) {
-                return position;
-            }
-
-            @Override
-            public View getView(int position, View convertView, ViewGroup parent) {
-                LinearLayout cell;
-                if (convertView instanceof LinearLayout) {
-                    cell = (LinearLayout) convertView;
-                } else {
-                    cell = new LinearLayout(MainActivity.this);
-                    cell.setOrientation(LinearLayout.VERTICAL);
-                    cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                    ImageView iv = new ImageView(MainActivity.this);
-                    cell.addView(iv, new LinearLayout.LayoutParams(dp(60), dp(60)));
-                    TextView tv = new TextView(MainActivity.this);
-                    tv.setTextColor(Color.WHITE);
-                    tv.setTextSize(13);
-                    tv.setGravity(Gravity.CENTER);
-                    tv.setMaxLines(1);
-                    tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                    tv.setPadding(0, dp(6), 0, 0);
-                    cell.addView(tv, new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                }
-                ((ImageView) cell.getChildAt(0)).setImageDrawable(apps.get(position).loadIcon(pm));
-                ((TextView) cell.getChildAt(1)).setText(labels.get(position));
-                return cell;
-            }
-        });
-        grid.setOnItemClickListener((parent, view, position, id) -> {
-            dialog.dismiss();
-            onPicked.onPicked(apps.get(position));
-        });
-        root.addView(grid, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        dialog.setContentView(root);
-        dialog.show();
-    }
-
-    private Intent launchIntent(ResolveInfo app) {
-        return new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LAUNCHER)
-                .setClassName(app.activityInfo.packageName, app.activityInfo.name);
+        String[] labels = new String[apps.size()];
+        for (int i = 0; i < apps.size(); i++) labels[i] = apps.get(i).loadLabel(pm).toString();
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.choose_music)
+                .setItems(labels, (d, which) -> {
+                    prefs.edit().putString(KEY_MUSIC_PKG, apps.get(which).activityInfo.packageName).apply();
+                    openMusic();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private String appLabel(String pkg) {
@@ -787,6 +533,12 @@ public class MainActivity extends Activity {
     // Calls
     // =====================================================================
 
+    private void callFavourite() {
+        String number = prefs.getString(KEY_FAV_NUMBER, "");
+        if (number.isEmpty()) promptFavourite();
+        else callNumber(number);
+    }
+
     private void callNumber(String number) {
         Uri uri = Uri.parse("tel:" + Uri.encode(number));
         if (checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
@@ -796,7 +548,7 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("call_perm_asked", true).apply();
             requestPermissions(new String[]{Manifest.permission.CALL_PHONE}, REQ_CALL);
         } else {
-            safeStart(new Intent(Intent.ACTION_DIAL, uri));   // one extra tap, no permission needed
+            safeStart(new Intent(Intent.ACTION_DIAL, uri));
         }
     }
 
@@ -816,13 +568,10 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.fav_title)
                 .setView(wrap(box))
-                .setPositiveButton(R.string.save, (d, w) -> {
-                    prefs.edit()
-                            .putString(KEY_FAV_NAME, name.getText().toString().trim())
-                            .putString(KEY_FAV_NUMBER, number.getText().toString().trim())
-                            .apply();
-                    updateFavLabel();
-                })
+                .setPositiveButton(R.string.save, (d, w) -> prefs.edit()
+                        .putString(KEY_FAV_NAME, name.getText().toString().trim())
+                        .putString(KEY_FAV_NUMBER, number.getText().toString().trim())
+                        .apply())
                 .setNeutralButton(R.string.from_contacts, (d, w) -> {
                     Intent pick = new Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
                     try {
@@ -849,29 +598,23 @@ public class MainActivity extends Activity {
                         .putString(KEY_FAV_NAME, c.getString(0))
                         .putString(KEY_FAV_NUMBER, c.getString(1))
                         .apply();
-                updateFavLabel();
             }
         } catch (RuntimeException e) {
             Toast.makeText(this, R.string.contact_failed, Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void updateFavLabel() {
-        String name = prefs.getString(KEY_FAV_NAME, "");
-        String number = prefs.getString(KEY_FAV_NUMBER, "");
-        ImageView icon = findViewById(R.id.icCall);
-        if (number.isEmpty()) {
-            tvCallLabel.setText(R.string.fav_unset);
-            icon.setImageResource(R.drawable.ic_star);
-        } else {
-            tvCallLabel.setText(name.isEmpty() ? number : name);
-            icon.setImageResource(R.drawable.ic_call);
-        }
-    }
-
     // =====================================================================
     // Helpers
     // =====================================================================
+
+    static String formatDuration(long ms) {
+        long s = ms / 1000;
+        long h = s / 3600;
+        long m = (s % 3600) / 60;
+        if (h > 0) return String.format(Locale.US, "%d:%02d h", h, m);
+        return String.format(Locale.US, "%d:%02d", m, s % 60);
+    }
 
     private boolean safeStart(Intent i) {
         return safeStart(i, true);
@@ -892,13 +635,6 @@ public class MainActivity extends Activity {
             if (v != null && !v.trim().isEmpty()) return v;
         }
         return null;
-    }
-
-    private GradientDrawable roundRect(int color, int radius) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(radius);
-        return g;
     }
 
     private int dp(int v) {

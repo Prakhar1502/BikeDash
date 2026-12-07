@@ -22,23 +22,54 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      # Signing with the same key every time is what lets a new APK install
+      # over the old one. The key comes from two repository secrets:
+      #   KEYSTORE_BASE64   - the .jks file, base64-encoded
+      #   KEYSTORE_PASSWORD - its password
+      - name: Restore signing key
+        id: key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::KEYSTORE_BASE64 secret is missing - building with a throwaway debug key. This APK will NOT install over an earlier one, so no release is published."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: bikedash
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          cp app/build/outputs/apk/release/*.apk BikeDash.apk
+          rm -f release.jks
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: BikeDash-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: BikeDash.apk
 
-      - name: Publish as "latest" release
-        if: github.ref == 'refs/heads/main'
+      # main  -> release "latest"   (stable)
+      # other -> release "beta"     (to try a branch on the phone)
+      - name: Publish release
+        if: steps.key.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk BikeDash.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest BikeDash.apk \
-            --title "Bike Dash (latest build)" \
-            --notes "Download BikeDash.apk on your phone and tap it to install. Built from ${GITHUB_SHA::7}." \
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            TAG=latest; TITLE="Bike Dash (latest)"; PRE=""
+          else
+            TAG=beta; TITLE="Bike Dash beta (${GITHUB_REF_NAME})"; PRE="--prerelease"
+          fi
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" BikeDash.apk $PRE \
+            --title "$TITLE" \
+            --notes "Version 3.0.${GITHUB_RUN_NUMBER}, built from ${GITHUB_SHA::7}. Download BikeDash.apk on your phone and tap it - it installs over the previous version." \
             --target "$GITHUB_SHA"

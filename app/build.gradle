@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
+// Every CI build gets a higher versionCode so Android accepts it as an update.
+def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '0') as int
+def keystoreFile = file("${rootDir}/release.jks")
+
 android {
     namespace 'com.bikedash.app'
     compileSdk 34
@@ -10,13 +14,28 @@ android {
         applicationId "com.bikedash.app"
         minSdk 24
         targetSdk 34
-        versionCode 2
-        versionName "2.0"
+        versionCode 100 + runNumber
+        versionName "3.0.${runNumber}"
+    }
+
+    signingConfigs {
+        // The same key signs every build, so a new APK installs over the old one
+        // instead of failing with "App not installed". The key lives in GitHub
+        // secrets, never in this public repo.
+        release {
+            if (keystoreFile.exists()) {
+                storeFile keystoreFile
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS') ?: 'bikedash'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig keystoreFile.exists() ? signingConfigs.release : signingConfigs.debug
         }
     }
 
@@ -29,8 +48,4 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
-}
-
-dependencies {
-    implementation 'org.osmdroid:osmdroid-android:6.1.20'
 }

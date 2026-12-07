@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>BikeDash Cockpit</title>
+<style>
+/* VOICE: instrument, not webpage. Calm, legible at a glance, one warning colour.
+   IDEA: the Scrambler's own cluster, redrawn for a landscape phone on the bars, with navigation and music beside it.
+   PICTURE: the RPM arc wrapped around a huge gear digit, speed beside it, next turn on the left.
+   COLOUR and TYPE: matt olive-black ground, bone white numerals, vermilion only for redline and warnings; Saira, bundled for offline use.
+   LAYOUT: status bar; nav | cluster | meters; music bar + trip strip; stacks in portrait. */
+@font-face{font-family:Saira;font-weight:400;src:url(fonts/saira-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Saira;font-weight:600;src:url(fonts/saira-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:SairaSC;font-weight:700;src:url(fonts/saira-semi-condensed-latin-700-normal.woff2) format("woff2")}
+:root{color-scheme:light dark;--bg:light-dark(#eef0ea,#0d100c);--panel:light-dark(#fff,#151a14);--ink:light-dark(#0b0d0a,#eef0e6);--dim:light-dark(#5a6157,#8c9585);--line:light-dark(#d5d9cf,#283024);--acc:light-dark(#d2321a,#ff5233);--ok:light-dark(#4d6b16,#a9c95a);--track:light-dark(#e2e5dc,#222a1f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Saira,system-ui,sans-serif;overflow:hidden;user-select:none}
+.num{font-family:SairaSC,Saira,sans-serif;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.lbl{font-size:13px;color:var(--dim)}
+button,.btn{font:600 15px Saira,sans-serif;min-height:44px;min-width:44px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+button:active{transform:scale(.97)}
+button:focus-visible,.btn:focus-visible,input:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+.pan{background:var(--panel);border:1px solid var(--line);border-radius:16px;position:relative;overflow:hidden}
+.app-only{display:none!important}.is-app .app-only{display:inline-flex!important}.is-app .app-only.blk{display:block!important}.is-app .web-only{display:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="dash">
+
+<style>
+.dash{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;padding:8px max(10px,env(safe-area-inset-left))}
+.top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.clock{font-size:24px;margin-right:4px}
+.chip{font-size:13px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+.chip.on{color:var(--ok);border-color:currentColor}
+.chip.demo{color:var(--acc);border-color:currentColor}
+.top .sp{flex:1}
+</style>
+<header class="top">
+  <span class="clock num" id="clock">--:--</span>
+  <span class="chip demo" id="cMode">Demo · simulated data</span>
+  <span class="chip" id="cObd">OBD: not connected</span>
+  <span class="chip" id="cGps">GPS: off</span>
+  <span class="chip app-only" id="cBat">–%</span>
+  <span class="sp"></span>
+  <button id="bDemo" aria-pressed="true">■ Stop demo</button>
+  <button id="bFuel">⛽ Filled up</button>
+  <button id="bFav" class="app-only" title="Call favourite (hold to change)">📞 <span id="favN">Favourite</span></button>
+  <button id="bSet" aria-label="Settings">⚙</button>
+  <button id="bFull" class="web-only" aria-label="Full screen">⛶</button>
+</header>
+
+<style>
+.mid{min-height:0;display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.5fr) minmax(0,.8fr);gap:8px}
+.mid>*{min-height:0}
+.nav{display:flex;flex-direction:column;padding:12px 14px;gap:6px}
+.nav .turn{display:flex;align-items:center;gap:10px}
+.nav .turn svg,.nav .turn img{width:64px;height:64px;flex:none}
+.nav .turn img{display:none;object-fit:contain}
+.nav.icon .turn img{display:block}.nav.icon .turn svg{display:none}
+.nav .dist{font-size:clamp(26px,9vh,40px);line-height:1}
+.nav .road{font-size:18px;font-weight:600;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.nav .eta{margin-top:auto;font-size:14px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav .eta b{color:var(--ink);font-weight:600}
+.nav .acts{display:flex;gap:6px}.nav .acts>*{flex:1}
+</style>
+<main class="mid">
+  <section class="pan nav" id="pNav" aria-label="Navigation">
+    <span class="lbl" id="navS">Google Maps · sample route</span>
+    <div class="turn">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path id="arrP" fill="none" stroke="var(--ink)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" d="M22 58V30q0-8 8-8h20M40 12l10 10-10 10"/></svg>
+      <img id="navI" alt="">
+      <div class="dist num" id="navD">– m</div>
+    </div>
+    <div class="road" id="navR">No route</div>
+    <div class="eta" id="navE">–</div>
+    <div class="acts">
+      <a class="btn" id="bMaps" href="https://www.google.com/maps" target="_blank" rel="noopener">🗺 Maps</a>
+      <button id="bHome" class="app-only" title="Navigate home (hold to change address)">🏠 Home</button>
+    </div>
+  </section>
+
+  <style>
+  .clu{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+  .rpm{position:relative}
+  .rpm svg{position:absolute;inset:6px;width:calc(100% - 12px);height:calc(100% - 12px)}
+  .arc{fill:none;stroke-width:13;stroke-linecap:round}
+  .gear{font-size:88px;fill:var(--ink)}
+  .gear.n{fill:var(--ok)}.gear.x{fill:var(--dim)}
+  .rpm.shift .arcv{stroke:var(--acc);animation:blink .18s steps(2) infinite}
+  @keyframes blink{50%{opacity:.25}}
+  .spd{display:flex;flex-direction:column;justify-content:center;align-items:center;padding:6px}
+  .spd .v{font-size:clamp(72px,min(26vh,10vw),180px);line-height:.9}
+  .spd .u{font-size:15px;color:var(--dim)}
+  .lean{display:flex;align-items:center;gap:6px;margin-top:10px}
+  .lean svg{width:64px;height:40px;flex:none}
+  .lean .lv{font-size:24px}
+  </style>
+  <section class="pan clu" aria-label="Gear, engine speed and road speed">
+    <div class="rpm" id="pRpm">
+      <svg viewBox="0 0 200 172" role="img" aria-label="RPM gauge">
+        <path class="arc" d="M30.7 140A80 80 0 1 1 169.3 140" stroke="var(--track)"/>
+        <path class="arc" d="M30.7 140A80 80 0 1 1 169.3 140" stroke="var(--acc)" opacity=".35" pathLength="100" stroke-dasharray="10 100" stroke-dashoffset="-90" stroke-linecap="butt"/>
+        <path class="arc arcv" id="arcV" d="M30.7 140A80 80 0 1 1 169.3 140" stroke="var(--ink)" pathLength="100" stroke-dasharray="0 100"/>
+        <g id="ticks" font-family="Saira" font-size="10" fill="var(--dim)" text-anchor="middle"></g>
+        <text class="gear num" id="gear" x="100" y="122" text-anchor="middle">N</text>
+        <text x="100" y="150" text-anchor="middle" font-size="15" fill="var(--dim)" class="num" id="rpmT">0 rpm</text>
+      </svg>
+    </div>
+    <div class="spd">
+      <div class="v num" id="spd">0</div>
+      <div class="u">km/h</div>
+      <div class="lean">
+        <svg viewBox="0 0 84 52" aria-hidden="true">
+          <path d="M6 48A36 36 0 0 1 78 48" fill="none" stroke="var(--track)" stroke-width="3"/>
+          <g id="bike"><rect x="38" y="20" width="8" height="28" rx="4" fill="var(--ink)"/><rect x="29" y="16" width="26" height="4" rx="2" fill="var(--ink)"/><circle cx="42" cy="26" r="4.5" fill="var(--panel)" stroke="var(--ink)" stroke-width="2"/></g>
+        </svg>
+        <div><div class="lv num" id="lean">0°</div><div class="lbl">max <span id="mL">0</span>L · <span id="mR">0</span>R</div></div>
+      </div>
+    </div>
+  </section>
+
+  <style>
+  .side{display:grid;grid-template-rows:repeat(3,minmax(0,1fr));gap:8px}
+  .meter{padding:6px 14px;display:flex;flex-direction:column;justify-content:center;gap:4px}
+  .meter .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .meter .big{font-size:clamp(22px,7vh,30px);line-height:1}
+  .bar{height:10px;border-radius:6px;background:var(--track);overflow:hidden}
+  .bar i{display:block;height:100%;width:0;background:var(--ink);border-radius:6px;transition:width .25s}
+  .bar i.hot{background:var(--acc)}
+  .ends{display:flex;justify-content:space-between;font-size:12px;color:var(--dim)}
+  .meter.off .big{color:var(--dim)}
+  </style>
+  <aside class="side">
+    <div class="pan meter" id="mCool"><div class="row"><span class="lbl">Coolant</span><span class="big num" id="cool">--°C</span></div><div class="bar"><i id="coolB"></i></div></div>
+    <div class="pan meter" id="mThr"><div class="row"><span class="lbl">Throttle</span><span class="big num" id="thr">0%</span></div><div class="bar"><i id="thrB"></i></div></div>
+    <div class="pan meter"><div class="row"><span class="lbl">Fuel <span id="fuelL">–</span> L</span><span class="big num" id="rng">– km</span></div><div class="bar"><i id="fuelB"></i></div><div class="ends"><span>E</span><span>at <span id="kmpl">30</span> km/l</span><span>F</span></div></div>
+  </aside>
+</main>
+
+<style>
+.bot{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:8px}
+.mus{display:flex;align-items:center;gap:10px;padding:6px 8px}
+.art{width:52px;height:52px;border-radius:10px;flex:none;display:grid;place-items:center;background:linear-gradient(135deg,var(--acc),var(--ok));overflow:hidden;border:0;padding:0}
+.art svg{width:24px;height:24px}.art img{width:100%;height:100%;object-fit:cover;display:none}
+.art.has img{display:block}.art.has svg{display:none}
+.mus .ti{flex:1;min-width:0;cursor:pointer}
+.mus .ti b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mus .ti span{font-size:13px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.prog{height:4px;border-radius:2px;background:var(--track);margin-top:4px;overflow:hidden}.prog i{display:block;height:100%;width:0;background:var(--ink)}
+.mus .ctl{display:flex;gap:6px}
+.mus .ctl button{padding:0;width:48px;font-size:18px}
+.mus .ctl .pp{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:center;padding:6px 4px}
+.strip div{text-align:center;border-left:1px solid var(--line)}
+.strip div:first-child{border-left:0}
+.strip .num{font-size:21px;line-height:1.1;display:block}
+@media (orientation:portrait),(max-width:600px){
+  body{overflow:auto}.dash{height:auto;min-height:100dvh}
+  .mid{grid-template-columns:minmax(0,1fr)}.clu{min-height:240px}.nav{min-height:200px}
+  .side{grid-template-rows:none;grid-template-columns:repeat(3,minmax(0,1fr))}.side .pan{min-height:80px}
+  .bot{grid-template-columns:minmax(0,1fr)}.strip{padding:10px 4px}
+}
+@media (max-width:420px){.meter .big{font-size:20px}.side{grid-template-columns:minmax(0,1fr)}}
+</style>
+<footer class="bot">
+  <section class="pan mus" aria-label="Music">
+    <button class="art" id="mArt" aria-label="Open music app"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l11-2v12" fill="none" stroke="#fff" stroke-width="2"/><circle cx="6.5" cy="18" r="2.5" fill="#fff"/><circle cx="17.5" cy="16" r="2.5" fill="#fff"/></svg><img id="mImg" alt=""></button>
+    <div class="ti" id="mTi"><b id="mT">–</b><span id="mA">Sample playlist · plays from your music app</span><div class="prog"><i id="mP"></i></div></div>
+    <div class="ctl">
+      <button id="mPrev" aria-label="Previous track">⏮</button>
+      <button id="mPlay" class="pp" aria-label="Play or pause">▶</button>
+      <button id="mNext" aria-label="Next track">⏭</button>
+    </div>
+  </section>
+  <section class="pan strip" aria-label="Trip">
+    <div><span class="num" id="trip">0.0</span><span class="lbl">trip km</span></div>
+    <div><span class="num" id="time">0:00</span><span class="lbl">ride time</span></div>
+    <div><span class="num" id="avg">0</span><span class="lbl">avg km/h</span></div>
+    <div><span class="num" id="top">0</span><span class="lbl">top km/h</span></div>
+  </section>
+</footer>
+</div>
+
+<style>
+dialog{border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--ink);padding:18px;width:min(460px,94vw);max-height:92vh;overflow:auto}
+dialog::backdrop{background:#0009}
+dialog h2{margin:0 0 4px;font-size:22px}
+dialog label{display:grid;gap:4px;margin:12px 0;font-size:14px;color:var(--dim)}
+dialog input{font:16px Saira,sans-serif;min-height:44px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+dialog .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+dialog .grid button{justify-content:flex-start}
+dialog .tog{display:flex;align-items:center;gap:10px;margin:12px 0;color:var(--ink);font-size:15px}
+dialog .tog input{width:24px;height:24px;min-height:0}
+.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.warn{color:var(--acc)}
+</style>
+<dialog id="dFuel">
+  <form id="fFuel" method="dialog">
+    <h2>Filled up</h2>
+    <div class="lbl">Range is worked out from fuel in the tank × your average km/l.</div>
+    <label>Litres added (leave empty for a full tank)<input id="iL" type="number" inputmode="decimal" min="0" step="0.1" placeholder="Full tank"></label>
+    <label>Tank size, litres<input id="iTank" type="number" inputmode="decimal" min="5" max="30" step="0.1"></label>
+    <label>Your average km/l<input id="iKm" type="number" inputmode="decimal" min="5" max="80" step="0.5"></label>
+    <div class="acts"><button type="button" id="bCancel">Cancel</button><button class="pri" type="submit">Save</button></div>
+  </form>
+</dialog>
+<dialog id="dSet">
+  <h2>Settings</h2>
+  <div class="lbl" id="sVer"></div>
+  <div class="grid">
+    <button id="sPause">⏸ Pause trip</button><button id="sReset">↺ Reset trip</button>
+    <button class="app-only" id="sHome">🏠 Home address</button><button class="app-only" id="sFav">📞 Favourite contact</button>
+    <button class="app-only" id="sMusic">🎵 Music app</button><button class="app-only" id="sFlip">⇄ Swap lean L/R</button>
+  </div>
+  <div class="app-only blk">
+    <label class="tog"><input type="checkbox" id="sAuto"> Open BikeDash when the phone starts charging (ignition on)</label>
+    <div class="lbl">Needs “Display over other apps” and notification access.</div>
+    <div class="grid"><button id="sOverlay">Allow display over apps</button><button id="sNotif">Allow notification access</button><button id="sLoc">Location permission</button></div>
+    <div class="lbl" id="sPerm" style="margin-top:8px"></div>
+  </div>
+  <div class="acts"><button class="pri" id="sClose">Done</button></div>
+</dialog>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const A=window.Android||null, APP=!!A;
+if(APP)document.body.classList.add('is-app');
+const call=(f,...a)=>{try{if(A&&A[f])return A[f](...a)}catch(e){}};
+// km/h per 1000 rpm in each gear: SAMPLE values, replaced by a one-time calibration ride
+const K=[6.0,8.6,11.0,13.2,15.0,16.6];
+const RED=9000,MAX=10000;
+let cfg={tank:13,kmpl:30,fuel:9.5};
+try{Object.assign(cfg,JSON.parse(localStorage.getItem('bikedash')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('bikedash',JSON.stringify(cfg))}catch(e){}};
+const S={spd:0,rpm:1400,thr:0,cool:34,lean:0,trip:0,time:0,top:0,mL:0,mR:0,obd:false};
+let N={live:false}; // latest native state
+
+const tk=[];for(let i=0;i<=10;i++){const a=(150+24*i)*Math.PI/180,r=66;
+  tk.push(`<line x1="${100+r*Math.cos(a)}" y1="${100+r*Math.sin(a)}" x2="${100+(r-5)*Math.cos(a)}" y2="${100+(r-5)*Math.sin(a)}" stroke="var(--dim)"/>`+
+  `<text x="${100+(r-12)*Math.cos(a)}" y="${100+(r-12)*Math.sin(a)+3.5}"${i>=9?' fill="var(--acc)"':''}>${i}</text>`)}
+$('ticks').innerHTML=tk.join('');
+
+function gearFrom(spd,rpm){
+  if(spd<4)return rpm<1900?'N':'–';
+  const r=spd/(rpm/1000);let b=0,e=9;
+  K.forEach((k,i)=>{const d=Math.abs(r-k)/k;if(d<e){e=d;b=i}});
+  return e<0.07?String(b+1):'–';
+}
+
+// ---- sample route + playlist for demo mode
+const ARR={right:'M22 58V30q0-8 8-8h20M40 12l10 10-10 10',left:'M42 58V30q0-8-8-8H14M24 12 14 22l10 10',straight:'M32 58V8M20 20 32 8l12 12'};
+const route=[['right','Ring Road',650],['straight','NH 48 towards Hill Top',4200],['left','Lake View Road',900],['right','Hill Top Road',1300],['straight','Arrive at Viewpoint Café',500]];
+let ri=0,rd=route[0][2];
+const routeLeft=()=>rd+route.slice(ri+1).reduce((a,s)=>a+s[2],0);
+const tracks=[['Highway Hum',214],['Ghat Road Morning',187],['Monsoon Miles',241],['Long Straight',199]];
+let ti=0,tp=0,playing=false;
+
+// ---- demo ride: target speed (km/h), seconds, lean (deg, + = right)
+const plan=[[0,3,0],[55,10,0],[38,7,24],[85,12,0],[100,8,0],[42,8,-31],[70,9,0],[30,6,18],[0,7,0]];
+let seg=0,segT=0,g=0,shiftT=0,demo=!APP;
+function step(dt){
+  const [tgt,dur,ln]=plan[seg];segT+=dt;
+  if(segT>dur){segT=0;seg=(seg+1)%plan.length}
+  const dv=tgt-S.spd,acc=dv>0?Math.min(dv,11*dt):Math.max(dv,-16*dt);
+  S.spd=Math.max(0,S.spd+acc);
+  S.thr+=(((dv>2)?62+Math.random()*14:(dv<-2?0:20+Math.random()*4))-S.thr)*.25;
+  if(S.spd<4){g=0;S.rpm+=(1400+Math.random()*60-S.rpm)*.3}
+  else{
+    let r=S.spd*1000/K[g];
+    if(r>7200&&g<5&&dv>0){g++;shiftT=.35}else if(r<3000&&g>0){g--;shiftT=.35}
+    r=S.spd*1000/K[g];
+    S.rpm=shiftT>0?(S.rpm*.85+r*.15+300):r+Math.random()*40;
+    shiftT-=dt;
+  }
+  S.lean+=(ln*(S.spd>15?1:0)+(Math.random()-.5)*1.2-S.lean)*.06;
+  S.cool+=(88-S.cool)*.004;
+  const km=S.spd*dt/3600;S.trip+=km;S.time+=dt;cfg.fuel=Math.max(0,cfg.fuel-km/cfg.kmpl);
+  rd-=km*1000*8;if(rd<=0){ri=(ri+1)%route.length;rd=route[ri][2]}
+  if(playing&&(tp+=dt)>=tracks[ti][1]){ti=(ti+1)%tracks.length;tp=0}
+}
+
+// ---- native app pushes live state here
+let lastKm=null;
+window.bdUpdate=o=>{
+  N=o;N.live=true;if(demo)return;
+  S.spd=o.spd||0;S.lean=o.lean||0;S.trip=o.km||0;S.time=(o.ms||0)/1000;S.top=Math.round(o.max||0);
+  if(lastKm!==null&&o.km>lastKm)cfg.fuel=Math.max(0,cfg.fuel-(o.km-lastKm)/cfg.kmpl);
+  lastKm=o.km;
+};
+window.bdArt=u=>{$('mImg').src=u||'';$('mArt').classList.toggle('has',!!u)};
+window.bdNavIcon=u=>{$('navI').src=u||'';$('pNav').classList.toggle('icon',!!u)};
+
+const fmt=s=>{const m=Math.floor(s/60);return Math.floor(m/60)?`${Math.floor(m/60)}:${String(m%60).padStart(2,'0')}h`:`${m}:${String(Math.floor(s%60)).padStart(2,'0')}`};
+const hm=d=>d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false});
+const chip=(id,txt,on)=>{const c=$(id);c.textContent=txt;c.classList.toggle('on',!!on)};
+
+function render(){
+  const obd=demo||S.obd;
+  const sp=Math.round(S.spd),rpm=obd?Math.max(0,S.rpm):0,gr=obd?gearFrom(S.spd,rpm):'–';
+  if(demo)S.top=Math.max(S.top,sp);
+  if(S.lean>S.mR)S.mR=S.lean;if(-S.lean>S.mL)S.mL=-S.lean;
+  $('spd').textContent=sp;
+  $('arcV').setAttribute('stroke-dasharray',`${Math.min(100,rpm/MAX*100).toFixed(1)} 100`);
+  $('pRpm').classList.toggle('shift',rpm>RED-500);
+  $('rpmT').textContent=obd?(Math.round(rpm/50)*50).toLocaleString('en-IN')+' rpm':'rpm · needs OBD';
+  const ge=$('gear');ge.textContent=gr;ge.classList.toggle('n',gr==='N');ge.classList.toggle('x',!obd);
+  const l=Math.round(S.lean);$('lean').textContent=Math.abs(l)+'°'+(l>1?' R':l<-1?' L':'');
+  $('bike').setAttribute('transform',`rotate(${S.lean.toFixed(1)} 42 48)`);
+  $('mL').textContent=Math.round(S.mL);$('mR').textContent=Math.round(S.mR);
+  $('mCool').classList.toggle('off',!obd);$('mThr').classList.toggle('off',!obd);
+  $('cool').textContent=obd?Math.round(S.cool)+'°C':'–';$('thr').textContent=obd?Math.round(S.thr)+'%':'–';
+  const cb=$('coolB');cb.style.width=obd?Math.min(100,Math.max(0,(S.cool-40)/80*100))+'%':'0';cb.classList.toggle('hot',S.cool>105);
+  $('thrB').style.width=obd?S.thr+'%':'0';
+  $('fuelL').textContent=cfg.fuel.toFixed(1);$('rng').textContent=Math.round(cfg.fuel*cfg.kmpl)+' km';
+  const fb=$('fuelB');fb.style.width=cfg.fuel/cfg.tank*100+'%';fb.classList.toggle('hot',cfg.fuel<2);
+  $('kmpl').textContent=cfg.kmpl;
+  $('trip').textContent=S.trip.toFixed(1);$('time').textContent=fmt(S.time);
+  $('avg').textContent=S.time>5?Math.round(S.trip/(S.time/3600)):0;$('top').textContent=S.top;
+  $('clock').textContent=hm(new Date());
+  // status chips
+  if(demo)chip('cGps','GPS: demo',0);
+  else if(N.live){const p=N.perm||{};chip('cGps',!p.loc?'GPS: allow location':!p.gpsOn?'GPS: turned off':N.gpsOk?'GPS ±'+Math.round(N.acc)+' m':'GPS: searching…',N.gpsOk)}
+  if(N.batt!=null)chip('cBat','🔋 '+N.batt+'%'+(N.chg?' ⚡':''),N.chg);
+  // navigation
+  const nav=$('pNav');
+  if(demo){
+    const [t,road]=route[ri],left=routeLeft();
+    nav.classList.remove('icon');$('navS').textContent='Google Maps · sample route';
+    $('arrP').setAttribute('d',ARR[t]);
+    $('navD').textContent=rd>=1000?(rd/1000).toFixed(1)+' km':Math.max(0,Math.round(rd/10)*10)+' m';
+    $('navR').textContent=(t==='straight'?'Continue on ':'Turn '+t+' onto ')+road;
+    $('navE').innerHTML=`ETA <b class="num">${hm(new Date(Date.now()+left/1000/40*3.6e6))}</b> · ${(left/1000).toFixed(1)} km left`;
+  }else{
+    const n=N.nav||{};
+    if(n.active){$('navS').textContent='Google Maps · navigating';$('navD').textContent=n.title||'';$('navR').textContent=n.text||'';$('navE').textContent=n.sub||''}
+    else{nav.classList.remove('icon');$('arrP').setAttribute('d',ARR.straight);$('navS').textContent='Google Maps';$('navD').textContent='No route';
+      $('navR').textContent=APP&&N.perm&&!N.perm.notif?'Allow notification access (⚙) to see turns here':'Start navigation in Google Maps or tap Home';$('navE').textContent=''}
+  }
+  // music
+  if(demo){$('mT').textContent=tracks[ti][0];$('mA').textContent='Sample playlist · plays from your music app';$('mP').style.width=tp/tracks[ti][1]*100+'%';$('mPlay').textContent=playing?'⏸':'▶';$('mArt').classList.remove('has')}
+  else{const m=N.media||{};
+    if(APP&&N.perm&&!N.perm.notif){$('mT').textContent='Show your music here';$('mA').textContent='Tap to allow notification access'}
+    else{$('mT').textContent=m.title||'Nothing playing';$('mA').textContent=m.title?(m.artist||'')+(m.app?' · '+m.app:''):'Tap to open your music app'}
+    $('mP').style.width=(m.prog>0?m.prog/10:0)+'%';$('mPlay').textContent=m.playing?'⏸':'▶'}
+}
+let prev=performance.now(),saveT=0;
+setInterval(()=>{const now=performance.now(),dt=Math.min(.5,(now-prev)/1000);prev=now;
+  if(demo)step(dt);render();if((saveT+=dt)>10){saveT=0;save()}},150);
+
+function setDemo(on){
+  demo=on;$('bDemo').textContent=demo?'■ Stop demo':'▶ Demo ride';$('bDemo').setAttribute('aria-pressed',demo);
+  $('cMode').textContent=demo?'Demo · simulated data':(APP?'Live':'Live · open in the app for sensors');$('cMode').classList.toggle('demo',demo);
+  S.spd=0;S.rpm=0;S.thr=0;S.lean=0;S.mL=0;S.mR=0;S.top=0;S.trip=0;S.time=0;lastKm=null;
+  if(!demo&&N.live)window.bdUpdate(N);
+  if(!demo&&!APP)chip('cGps','GPS: works in the app',0);
+}
+$('bDemo').addEventListener('click',()=>setDemo(!demo));
+// long-press helper
+function hold(el,tap,longp){let t=null,fired=false;
+  el.addEventListener('pointerdown',()=>{fired=false;t=setTimeout(()=>{fired=true;longp()},650)});
+  ['pointerup','pointerleave','pointercancel'].forEach(e=>el.addEventListener(e,()=>clearTimeout(t)));
+  el.addEventListener('click',e=>{if(fired){e.preventDefault();return}tap(e)})}
+// music
+const needNotif=()=>APP&&!demo&&N.perm&&!N.perm.notif;
+$('mPlay').addEventListener('click',()=>{if(demo){playing=!playing;render()}else call('media','toggle')});
+$('mNext').addEventListener('click',()=>{if(demo){ti=(ti+1)%tracks.length;tp=0;render()}else call('media','next')});
+$('mPrev').addEventListener('click',()=>{if(demo){if(tp>3)tp=0;else{ti=(ti+tracks.length-1)%tracks.length;tp=0}render()}else call('media','prev')});
+const openMusic=()=>{if(needNotif())call('grantNotif');else call('openMusic')};
+hold($('mArt'),openMusic,()=>call('pickMusicApp'));hold($('mTi'),openMusic,()=>call('pickMusicApp'));
+// maps, home, favourite
+$('bMaps').addEventListener('click',e=>{if(APP){e.preventDefault();call('openMaps')}});
+hold($('bHome'),()=>call('goHome'),()=>call('setHome'));
+hold($('bFav'),()=>call('callFav'),()=>call('setFav'));
+const favName=()=>{const n=call('favName');$('favN').textContent=n||'Favourite'};favName();
+// fuel
+const dlg=$('dFuel');
+$('bFuel').addEventListener('click',()=>{$('iL').value='';$('iTank').value=cfg.tank;$('iKm').value=cfg.kmpl;try{dlg.showModal()}catch(e){dlg.setAttribute('open','')}});
+$('bCancel').addEventListener('click',()=>dlg.close());
+$('fFuel').addEventListener('submit',()=>{
+  const t=parseFloat($('iTank').value),k=parseFloat($('iKm').value),add=parseFloat($('iL').value);
+  if(t>0)cfg.tank=t;if(k>0)cfg.kmpl=k;
+  cfg.fuel=isNaN(add)?cfg.tank:Math.min(cfg.tank,cfg.fuel+add);save();render();
+});
+// settings
+const ds=$('dSet');
+function perms(){const p=(N&&N.perm)||{};
+  $('sPerm').innerHTML=['Location '+(p.loc?'✓':'✗'),'Notification access '+(p.notif?'✓':'✗'),'Display over apps '+(p.overlay?'✓':'✗')].join(' · ');
+  $('sPause').textContent=N.paused?'▶ Resume trip':'⏸ Pause trip'}
+$('bSet').addEventListener('click',()=>{$('sVer').textContent=APP?'BikeDash '+(call('version')||''):'Browser preview';$('sAuto').checked=!!call('getAutoStart');perms();try{ds.showModal()}catch(e){ds.setAttribute('open','')}});
+$('sClose').addEventListener('click',()=>{ds.close();favName()});
+$('sPause').addEventListener('click',()=>{call('tripPause');setTimeout(perms,300)});
+$('sReset').addEventListener('click',()=>{if(APP)call('tripReset');S.trip=0;S.time=0;S.top=0;S.mL=0;S.mR=0;lastKm=null});
+$('sHome').addEventListener('click',()=>call('setHome'));
+$('sFav').addEventListener('click',()=>call('setFav'));
+$('sMusic').addEventListener('click',()=>call('pickMusicApp'));
+$('sFlip').addEventListener('click',()=>{call('flipLean');S.mL=0;S.mR=0});
+$('sAuto').addEventListener('change',e=>call('setAutoStart',e.target.checked));
+$('sOverlay').addEventListener('click',()=>call('grantOverlay'));
+$('sNotif').addEventListener('click',()=>call('grantNotif'));
+$('sLoc').addEventListener('click',()=>call('grantLocation'));
+// browser preview only
+let lock=null;
+$('bFull').addEventListener('click',async()=>{
+  try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();else await document.exitFullscreen()}catch(e){}
+  try{if(!lock&&navigator.wakeLock)lock=await navigator.wakeLock.request('screen')}catch(e){}
+  try{await screen.orientation.lock('landscape')}catch(e){}
+});
+setDemo(demo);render();
+}
+</script>
+</body>
+</html>
